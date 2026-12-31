@@ -14,6 +14,8 @@ A GitHub Action looks once a day for a new stable Fedora kernel. If there is one
 2. adds [the patch](patches/xe-l2-flush-5ms.patch), and stops if it no longer applies,
 3. builds the packages and puts them under Releases.
 
+The kernel is built with Fedora's own spec file and config. The patch and the version suffix are the only changes.
+
 This repository holds only the patch and the scripts, not a copy of the kernel. GitHub turns off scheduled runs after 60 days without activity in a public repository; they can be turned on again under Actions.
 
 ## Install

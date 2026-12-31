@@ -9,7 +9,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 patch=$here/patches/xe-l2-flush-5ms.patch
-buildid=.xe5ms
+buildid=.xe5ms2
 top=${TOPDIR:-/build}
 file=drivers/gpu/drm/xe/xe_device.c
 
@@ -48,11 +48,12 @@ cp "$patch" "$top/SOURCES/linux-kernel-test.patch"
 sed -i "s/^# define buildid \.local$/%define buildid $buildid/" "$spec"
 grep -q "^%define buildid $buildid\$" "$spec" || die "could not set the build id, the spec file has changed"
 
-opts=(--define "_topdir $top" --target x86_64 --with baseonly --without debuginfo --without doc
+# Do not add "--without debuginfo": the spec file then also changes the kernel config (no BTF, no sched_ext).
+opts=(--define "_topdir $top" --target x86_64 --with baseonly --without doc
 	--without headers --without cross_headers --without ynl --without efiuki --without kabichk)
 deps=()
 for o in baseonly; do deps+=(--define "_with_$o 1"); done
-for o in debuginfo doc headers cross_headers ynl efiuki kabichk; do deps+=(--define "_without_$o 1"); done
+for o in doc headers cross_headers ynl efiuki kabichk; do deps+=(--define "_without_$o 1"); done
 dnf -y -q builddep "${deps[@]}" "$spec" >/dev/null
 
 # sha512hmac needs the kernel's crypto sockets, which SELinux blocks in a container.
@@ -93,6 +94,15 @@ echo "== patch is in"
 rm -rf "$top/BUILD"/*
 
 rpmbuild -bb "${opts[@]}" "$spec"
+
+# the config has to be the one of Fedora
+core=$(find "$top/RPMS" -name 'kernel-core-*.rpm' -print -quit)
+config=$(rpm2cpio "$core" | cpio -i --quiet --to-stdout './lib/modules/*/config')
+for o in DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES SCHED_CLASS_EXT; do
+	grep -q "^CONFIG_$o=y$" <<<"$config" || die "CONFIG_$o is missing, this is not the Fedora config"
+done
+echo "== config ok"
+
 rpmbuild -bs "${opts[@]}" "$spec"
 mkdir -p /out
 find "$top/RPMS" "$top/SRPMS" -name '*.rpm' ! -name '*-debug*' ! -name '*-internal-*' ! -name '*-selftests-*' -exec cp -t /out {} +

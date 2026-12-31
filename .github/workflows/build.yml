@@ -38,7 +38,7 @@ jobs:
           nvr=$(docker run --rm -v "$PWD:/repo:ro" "docker.io/library/fedora:$FEDORA" bash /repo/build.sh version)
           [[ $nvr =~ ^kernel-[0-9.]+-[0-9]+\.fc$FEDORA$ ]] || { echo "::error::unexpected version '$nvr'"; exit 1; }
           needed=true
-          if [ "$FORCE" != true ] && gh release view "$nvr.xe5ms" >/dev/null 2>&1; then needed=false; fi
+          if [ "$FORCE" != true ] && gh release view "$nvr.xe5ms2" >/dev/null 2>&1; then needed=false; fi
           echo "nvr=$nvr" >> "$GITHUB_OUTPUT"
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
           echo "$nvr, build needed: $needed" >> "$GITHUB_STEP_SUMMARY"
@@ -105,7 +105,7 @@ jobs:
           NVR: ${{ needs.check.outputs.nvr }}
         run: |
           (cd out && sha256sum -c SHA256SUMS)
-          tag=$NVR.xe5ms
+          tag=$NVR.xe5ms2
           gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes --cleanup-tag
           gh release create "$tag" out/* --target "$GITHUB_SHA" --title "$tag" \
             --notes "Unofficial build of Fedora's $NVR with patches/xe-l2-flush-5ms.patch. Not signed for Secure Boot. The src.rpm holds the complete source."
