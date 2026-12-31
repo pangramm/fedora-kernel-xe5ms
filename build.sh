@@ -30,6 +30,8 @@ nvr=${NVR:-$(latest)}
 [[ $nvr =~ ^kernel-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc$VERSION_ID$ ]] || die "unexpected version: '$nvr'"
 echo "== $nvr + $buildid"
 
+# the image can be older than the repositories, and mixed versions break tools such as zstd
+dnf -y -q upgrade >/dev/null
 dnf -y -q install rpm-build git-core dnf5-plugins >/dev/null
 mkdir -p "$top"/{SOURCES,SPECS,BUILD,RPMS,SRPMS,dl}
 dnf -q download --source --enablerepo=fedora-source --enablerepo=updates-source --destdir "$top/dl" "$nvr" >/dev/null
