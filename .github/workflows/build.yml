@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Looks once a day for a new stable Fedora kernel and builds it with the patch.
+name: build
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if this version was already released
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+
+env:
+  # change this number to follow another Fedora release
+  FEDORA: "45"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      nvr: ${{ steps.v.outputs.nvr }}
+      needed: ${{ steps.v.outputs.needed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          nvr=$(docker run --rm -v "$PWD:/repo:ro" "docker.io/library/fedora:$FEDORA" bash /repo/build.sh version)
+          [[ $nvr =~ ^kernel-[0-9.]+-[0-9]+\.fc$FEDORA$ ]] || { echo "::error::unexpected version '$nvr'"; exit 1; }
+          needed=true
+          if [ "$FORCE" != true ] && gh release view "$nvr.xe5ms" >/dev/null 2>&1; then needed=false; fi
+          echo "nvr=$nvr" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          echo "$nvr, build needed: $needed" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Make room on the runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h / /mnt || true
+      - name: Build
+        env:
+          NVR: ${{ needs.check.outputs.nvr }}
+        run: |
+          top=/build-kernel
+          if mountpoint -q /mnt && [ "$(df --output=avail /mnt | tail -n 1)" -gt "$(df --output=avail / | tail -n 1)" ]; then top=/mnt/build-kernel; fi
+          sudo mkdir -p "$top"; mkdir -p out
+          docker run --rm -e NVR -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$top:/build" "docker.io/library/fedora:$FEDORA" bash /repo/build.sh build
+      - if: always()
+        run: df -h / /mnt || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rpms
+          path: out/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rpms
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NVR: ${{ needs.check.outputs.nvr }}
+        run: |
+          (cd out && sha256sum -c SHA256SUMS)
+          tag=$NVR.xe5ms
+          gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes --cleanup-tag
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Unofficial build of Fedora's $NVR with patches/xe-l2-flush-5ms.patch. Not signed for Secure Boot. The src.rpm holds the complete source."

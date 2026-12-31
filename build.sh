@@ -1,0 +1,69 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Builds the newest stable Fedora kernel with patches/xe-l2-flush-5ms.patch.
+# Runs as root inside a throwaway Fedora container. The Fedora release is the one of the container.
+#   build.sh version   print the version of the newest source package
+#   build.sh prep      unpack and patch only, a quick check
+#   build.sh build     build the packages into /out
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+patch=$here/patches/xe-l2-flush-5ms.patch
+buildid=.xe5ms
+top=${TOPDIR:-/build}
+file=drivers/gpu/drm/xe/xe_device.c
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+latest() {
+	dnf -q repoquery --latest-limit=1 --arch=x86_64 --qf '%{sourcerpm}\n' kernel-core | tail -n 1 | sed 's/\.src\.rpm$//'
+}
+
+case ${1:-} in
+version) latest; exit ;;
+prep|build) mode=$1 ;;
+*) sed -n '3,8p' "$0"; exit 2 ;;
+esac
+
+. /etc/os-release
+nvr=${NVR:-$(latest)}
+[[ $nvr =~ ^kernel-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc$VERSION_ID$ ]] || die "unexpected version: '$nvr'"
+echo "== $nvr + $buildid"
+
+dnf -y -q install rpm-build git-core dnf5-plugins >/dev/null
+mkdir -p "$top"/{SOURCES,SPECS,BUILD,RPMS,SRPMS,dl}
+dnf -q download --source --enablerepo=fedora-source --enablerepo=updates-source --destdir "$top/dl" "$nvr" >/dev/null
+src=$top/dl/$nvr.src.rpm
+# the Fedora image already has the release key in its RPM database
+rpm -q gpg-pubkey >/dev/null || die "no signing key in this container"
+sig=$(rpmkeys --checksig "$src") || true
+echo "$sig"
+[[ $sig == *": digests signatures OK" ]] || die "bad or missing Fedora signature"
+rpm -i --define "_topdir $top" "$src"
+
+spec=$top/SPECS/kernel.spec
+cp "$patch" "$top/SOURCES/linux-kernel-test.patch"
+sed -i "s/^# define buildid \.local$/%define buildid $buildid/" "$spec"
+grep -q "^%define buildid $buildid\$" "$spec" || die "could not set the build id, the spec file has changed"
+
+opts=(--define "_topdir $top" --target x86_64 --with baseonly --without debuginfo --without doc
+	--without headers --without cross_headers --without ynl --without efiuki --without kabichk)
+deps=()
+for o in baseonly; do deps+=(--define "_with_$o 1"); done
+for o in debuginfo doc headers cross_headers ynl efiuki kabichk; do deps+=(--define "_without_$o 1"); done
+dnf -y -q builddep "${deps[@]}" "$spec" >/dev/null
+
+# first unpack and patch only, and stop if the change is not in the source
+rpmbuild -bp "${opts[@]}" "$spec" >"$top/prep.log" 2>&1 || { tail -n 40 "$top/prep.log"; die "prep failed"; }
+tree=$(find "$top/BUILD" -path "*/$file" -print -quit)
+[ -n "$tree" ] || die "source file not found"
+grep -A2 'XE2_GLOBAL_INVAL, 0x1);' "$tree"
+grep -q 'XE2_GLOBAL_INVAL, 0x1, 0x0, 5000, NULL, true' "$tree" || die "the patch is not in the source tree"
+echo "== patch is in"
+[ "$mode" = prep ] && exit 0
+rm -rf "$top/BUILD"/*
+
+rpmbuild -bb "${opts[@]}" "$spec"
+rpmbuild -bs "${opts[@]}" "$spec"
+mkdir -p /out
+find "$top/RPMS" "$top/SRPMS" -name '*.rpm' ! -name '*-debug*' ! -name '*-internal-*' ! -name '*-selftests-*' -exec cp -t /out {} +
+(cd /out && sha256sum -- *.rpm >SHA256SUMS && ls -lh)
