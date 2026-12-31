@@ -55,6 +55,23 @@ for o in baseonly; do deps+=(--define "_with_$o 1"); done
 for o in debuginfo doc headers cross_headers ynl efiuki kabichk; do deps+=(--define "_without_$o 1"); done
 dnf -y -q builddep "${deps[@]}" "$spec" >/dev/null
 
+# sha512hmac needs the kernel's crypto sockets, which SELinux blocks in a container.
+# Then OpenSSL calculates the same checksum, with the fixed key of that tool.
+if ! (cd /etc && sha512hmac os-release) >/dev/null 2>&1; then
+	dnf -y -q install openssl >/dev/null
+	cat >/usr/local/bin/sha512hmac <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[ $# = 1 ] && [ -f "$1" ]
+sum=$(openssl dgst -sha512 -hmac FIPS-FTW-RHT2009 -r "$1")
+echo "${sum%% *}  $1"
+EOF
+	chmod 755 /usr/local/bin/sha512hmac
+	hash -r
+	(cd /etc && sha512hmac os-release) >/dev/null || die "sha512hmac does not work"
+	echo "== sha512hmac: using OpenSSL"
+fi
+
 if [ -d /ccache ]; then
 	dnf -y -q install ccache >/dev/null
 	export CCACHE_DIR=/ccache CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-20G}" CCACHE_COMPILERCHECK=content
