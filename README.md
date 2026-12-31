@@ -37,9 +37,12 @@ sudo dnf remove 'kernel*xe5ms*'
 ## Build it yourself
 
 ```bash
-mkdir -p out
-podman run --rm -v "$PWD:/repo:ro,Z" -v "$PWD/out:/out:Z" fedora:45 bash /repo/build.sh build
+mkdir -p out ccache
+podman run --rm -e RPM_BUILD_NCPUS=12 -v "$PWD/build.sh:/repo/build.sh:ro,Z" -v "$PWD/patches:/repo/patches:ro,Z" \
+  -v "$PWD/out:/out:Z" -v "$PWD/ccache:/ccache:Z" docker.io/library/fedora:45 bash /repo/build.sh build
 ```
+
+`RPM_BUILD_NCPUS` is the number of parallel jobs. The `ccache` folder (up to 20 GB) keeps compiled files, so that later builds can be faster. It can be deleted at any time.
 
 ## License and warranty
 

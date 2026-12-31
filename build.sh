@@ -5,6 +5,7 @@
 #   build.sh version   print the version of the newest source package
 #   build.sh prep      unpack and patch only, a quick check
 #   build.sh build     build the packages into /out
+# If /ccache is mounted, compiled files are kept there and reused by the next build.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 patch=$here/patches/xe-l2-flush-5ms.patch
@@ -21,7 +22,7 @@ latest() {
 case ${1:-} in
 version) latest; exit ;;
 prep|build) mode=$1 ;;
-*) sed -n '3,8p' "$0"; exit 2 ;;
+*) sed -n '3,9p' "$0"; exit 2 ;;
 esac
 
 . /etc/os-release
@@ -51,6 +52,16 @@ deps=()
 for o in baseonly; do deps+=(--define "_with_$o 1"); done
 for o in debuginfo doc headers cross_headers ynl efiuki kabichk; do deps+=(--define "_without_$o 1"); done
 dnf -y -q builddep "${deps[@]}" "$spec" >/dev/null
+
+if [ -d /ccache ]; then
+	dnf -y -q install ccache >/dev/null
+	export CCACHE_DIR=/ccache CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-20G}" CCACHE_COMPILERCHECK=content
+	# the build folder name holds the kernel version: do not let it spoil the hits
+	export CCACHE_BASEDIR="$top" CCACHE_NOHASHDIR=1
+	export PATH="/usr/lib64/ccache:$PATH"
+	ccache --zero-stats >/dev/null
+	trap 'ccache --show-stats' EXIT
+fi
 
 # first unpack and patch only, and stop if the change is not in the source
 rpmbuild -bp "${opts[@]}" "$spec" >"$top/prep.log" 2>&1 || { tail -n 40 "$top/prep.log"; die "prep failed"; }

@@ -54,16 +54,32 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h / /mnt || true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ccache
+          key: ccache-${{ env.FEDORA }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ env.FEDORA }}-
       - name: Build
+        id: build
+        # ends before the job limit, so that the ccache can still be saved for the next try
+        timeout-minutes: 325
         env:
           NVR: ${{ needs.check.outputs.nvr }}
         run: |
           top=/build-kernel
           if mountpoint -q /mnt && [ "$(df --output=avail /mnt | tail -n 1)" -gt "$(df --output=avail / | tail -n 1)" ]; then top=/mnt/build-kernel; fi
-          sudo mkdir -p "$top"; mkdir -p out
-          docker run --rm -e NVR -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$top:/build" "docker.io/library/fedora:$FEDORA" bash /repo/build.sh build
+          sudo mkdir -p "$top"; mkdir -p out ccache
+          docker run --rm --name kbuild -e NVR -e CCACHE_MAXSIZE=8G -v "$PWD/ccache:/ccache" -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$top:/build" "docker.io/library/fedora:$FEDORA" bash /repo/build.sh build
       - if: always()
-        run: df -h / /mnt || true
+        run: |
+          docker rm -f kbuild 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" ccache
+          du -sh ccache; df -h / /mnt || true
+      - if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ccache
+          key: ccache-${{ env.FEDORA }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rpms
